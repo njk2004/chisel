@@ -1,0 +1,148 @@
+services:
+  minio:
+    # minio/minio was removed from Docker Hub and quay.io. Chainguard publishes
+    # a free, maintained MinIO build. The -dev tag is used because it ships
+    # busybox (wget) for the healthcheck; the plain tag is distroless.
+    image: cgr.dev/chainguard/minio:latest-dev
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    environment:
+      MINIO_ROOT_USER: ${CHISEL_S3_ACCESS_KEY:-admin}
+      MINIO_ROOT_PASSWORD: ${CHISEL_S3_SECRET_KEY:-password}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # One-off dev/exploration shell. Also hosts the Spark UI (port 4040) that
+  # eval/run_eval_real.py reads real per-query I/O metrics from.
+  spark-dev:
+    build: .
+    volumes:
+      - .:/workspace
+    ports:
+      - "8888:8888"   # JupyterLab
+      - "4040:4040"   # Spark UI / Status REST API
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/workspace
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: tail -f /dev/null
+
+  # Generates the synthetic wide-table dataset and uploads it to MinIO in
+  # ingest order. Run this once before eval-runner.
+  datagen:
+    build: .
+    volumes:
+      - .:/workspace
+    ports:
+      - "4041:4040"
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/workspace
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: >
+      python data_gen/generate_dataset.py
+      --bucket chisel --raw-prefix raw/ingest_order
+      --rows 20000000 --int-cols 40 --str-cols 10
+    profiles:
+      - datagen
+
+  # Runs all four baselines for real against MinIO and writes
+  # eval/results/eval_results_real.{json,csv}.
+  eval-runner:
+    build: .
+    volumes:
+      - .:/workspace
+    ports:
+      - "4042:4040"
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/workspace
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: >
+      python eval/run_eval_real.py
+      --bucket chisel --raw-prefix raw/ingest_order --work-prefix work
+      --output-dir eval/results
+    profiles:
+      - evaluation
+
+  # Loads your pre-converted local airline Parquet dataset (place files at
+  # ./data/airline/*.parquet on the host) into MinIO. Override --num-files
+  # to load a scaling subset, e.g.:
+  #   docker compose run --rm load-airline python data_gen/load_airline_dataset.py --num-files 30
+  load-airline:
+    build: .
+    volumes:
+      - .:/workspace
+    ports:
+      - "4043:4040"
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/workspace
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: >
+      python data_gen/load_airline_dataset.py
+      --local-dir /workspace/data/airline --bucket chisel
+    profiles:
+      - airline
+
+  # Full [10,30,60,124]-file scalability sweep against the real airline
+  # dataset (loads each subset, runs all 4 baselines, aggregates results).
+  scalability:
+    build: .
+    volumes:
+      - .:/workspace
+    ports:
+      - "4044:4040"
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/workspace
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: >
+      python eval/run_scalability.py
+      --local-dir /workspace/data/airline --bucket chisel
+      --file-counts 10,30,60,124 --zorder-column ArrDelay
+    profiles:
+      - scalability
+
+  # Storage report / cleanup. Run anytime:
+  #   docker compose run --rm cleanup                      # report only
+  #   docker compose run --rm cleanup python eval/cleanup.py --clean work
+  cleanup:
+    build: .
+    volumes:
+      - .:/workspace
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/workspace
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: python eval/cleanup.py --report-only
+    profiles:
+      - cleanup
+
+volumes:
+  minio_data:

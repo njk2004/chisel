@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Layout build cost and wall-clock break-even. I/O saved per extra GB = storage bytes read below Ingest-Order (net of cache fills) per GB of peak extra storage (layouts + cache). Net wall-clock = query time saved minus build/rewrite time (positive = paid back).}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Method & Build/rewrite (s) & Written (GB) & Read by build (GB) & Final layouts (GB) & Peak extra (GB) & Storage I/O saved per extra GB & Reorgs & Query time saved vs Ingest (s) & Net wall-clock (s) \\
+\midrule
+Ingest-Order & 0 $\pm$ 0 & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 & 0.00 $\pm$ 0.00 & – & 0.0 $\pm$ 0.0 & 0 $\pm$ 25 & 0 $\pm$ 25 \\
+Static-Compaction & 599 $\pm$ 0 & 2.98 $\pm$ 0.00 & 2.96 $\pm$ 0.00 & 2.98 $\pm$ 0.00 & 2.98 $\pm$ 0.00 & -0.42 $\pm$ 0.02 & 0.0 $\pm$ 0.0 & 125 $\pm$ 16 & -474 $\pm$ 16 \\
+Static-Sort & 957 $\pm$ 0 & 2.69 $\pm$ 0.00 & 5.93 $\pm$ 0.00 & 2.69 $\pm$ 0.00 & 2.69 $\pm$ 0.00 & 7.26 $\pm$ 0.02 & 0.0 $\pm$ 0.0 & 166 $\pm$ 66 & -791 $\pm$ 66 \\
+Static-Sort-Alt & 1,012 $\pm$ 0 & 2.75 $\pm$ 0.00 & 5.93 $\pm$ 0.00 & 2.75 $\pm$ 0.00 & 2.75 $\pm$ 0.00 & 6.98 $\pm$ 0.02 & 0.0 $\pm$ 0.0 & 200 $\pm$ 9 & -811 $\pm$ 9 \\
+Pixels-Style & 777 $\pm$ 0 & 2.98 $\pm$ 0.00 & 2.96 $\pm$ 0.00 & 2.98 $\pm$ 0.00 & 3.91 $\pm$ 0.00 & 14.93 $\pm$ 0.00 & 0.0 $\pm$ 0.0 & 369 $\pm$ 39 & -408 $\pm$ 39 \\
+CHISEL & 3,984 $\pm$ 589 & 8.01 $\pm$ 0.00 & 17.78 $\pm$ 0.00 & 8.01 $\pm$ 0.00 & 8.01 $\pm$ 0.00 & 7.28 $\pm$ 0.00 & 3.0 $\pm$ 0.0 & 360 $\pm$ 78 & -3,624 $\pm$ 667 \\
+Static-Oracle & 3,478 $\pm$ 0 & 8.01 $\pm$ 0.00 & 17.78 $\pm$ 0.00 & 8.01 $\pm$ 0.00 & 8.01 $\pm$ 0.00 & 7.46 $\pm$ 0.00 & 0.0 $\pm$ 0.0 & 565 $\pm$ 5 & -2,913 $\pm$ 5 \\
+\bottomrule
+\end{tabular}
+\end{table}

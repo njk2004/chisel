@@ -1,0 +1,7 @@
+Method,phase1 storage MB/q,phase2 storage MB/q,phase3 storage MB/q,phase1 lat. ms,phase2 lat. ms,phase3 lat. ms
+Ingest-Order,553.7,582.7,531.2,"3,597","3,508","3,809"
+Static-Compaction,566.0,597.6,542.0,"3,844","3,525","4,250"
+Static-Sort,19.8,582.7,531.2,488,"4,163","4,398"
+Static-Sort-Alt,553.7,30.5,531.2,"4,273",519,"3,918"
+Pixels-Style,566.0,597.6,542.0,"4,089","3,214","3,876"
+CHISEL,27.3,34.4,24.6,"1,725","1,367","1,343"

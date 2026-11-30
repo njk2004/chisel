@@ -1,0 +1,7 @@
+Method,Queries,Storage/query (MB),Mean lat. (ms),Storage vs Ingest-Order,Latency vs Ingest-Order
+Ingest-Order,350,555.7,"3,590",–,–
+Static-Compaction,350,568.3,"3,825",1.0x less,0.94x faster
+Static-Sort,350,372.4,"2,933",1.5x less,1.22x faster
+Static-Sort-Alt,350,373.1,"2,877",1.5x less,1.25x faster
+Pixels-Style,350,568.3,"3,528",1.0x less,1.02x faster
+CHISEL,350,21.2,"1,013",26.2x less,3.55x faster

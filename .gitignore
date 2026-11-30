@@ -1,0 +1,55 @@
+# Local configuration and credentials (publish only the example).
+.env
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+
+# Python environments and generated files.
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Machine-specific caches and editor state.
+.cache/
+.config/
+.codex/
+.agents/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Source datasets and local Spark/MinIO runtime state.
+/data/*
+!/data/README.md
+/archive/
+/spark-warehouse/
+/metastore_db/
+/derby.log
+/.ivy2/
+/minio_data/
+/metadata.json
+/metadata.json.lock
+*.log
+
+# LaTeX intermediates; keep manuscript sources, PDFs, figures and ZIPs.
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
+
+# Saved experiment results under eval/results/ are intentionally tracked.

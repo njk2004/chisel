@@ -1,0 +1,23 @@
+# Without this, `docker compose build` ships the entire build context
+# (including your 2.9GB data/airline/*.parquet and every results/*.png) to
+# the Docker daemon on EVERY build, even though the Dockerfile only COPYs
+# src/, common/, data_gen/, eval/. That's wasted disk + time, not a
+# persistent leak, but it adds up fast with repeated rebuilds.
+data/
+eval/results/
+.git/
+__pycache__/
+*.pyc
+.ivy2/
+*.egg-info/
+.pytest_cache/
+.env
+.env.*
+.venv/
+.cache/
+.config/
+.aws/
+.codex/
+.agents/
+paper/
+docs/

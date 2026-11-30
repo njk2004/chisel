@@ -1,0 +1,625 @@
+% =====================================================================
+% CHISEL: Adaptive, Budget-Aware Layout Reorganization for Cloud
+% Parquet Data Lakes  --  IEEE conference paper (IEEEtran)
+%
+% Compile on Overleaf with pdfLaTeX. Keep the figs/ folder next to this file.
+%
+% Results: eval/results/paper (rep1, rep2 = main comparison, two seeded
+% repetitions; rep1/ablation_*.json = ablations; workload_agg = aggregation
+% workload; scalability/n10..n60 + rep1 = dataset-size sweep;
+% sweeps/ = W0 and budget sensitivity). Tables come from
+% eval/paper_report.py, figures from eval/paper_figures.py.
+%
+% Still open (search for TODO):
+%   - 3rd repetition (switch "± SD" to 95% CI once it exists)
+%   - author block, host CPU model, dataset citation, web-reference access dates
+%   - optional: budget points 6 and 12 GiB (run stopped for disk space; the paper
+%     uses 3.5/4.5 GiB, the 8 GiB main run and the 1 TB NoBudget ablation)
+% =====================================================================
+\documentclass[conference]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{url}
+\graphicspath{{figs/}}
+
+% Marks text that waits for runs still in progress. Remove before submission.
+\newcommand{\pending}[1]{\textcolor{red}{[Pending: #1]}}
+% Placeholder box for figures that still have to be generated.
+\newcommand{\figbox}[2]{\fbox{\parbox[c][#1][c]{0.93\linewidth}{\centering\footnotesize\itshape #2}}}
+
+% Short names used consistently for methods.
+\newcommand{\chisel}{CHISEL}
+\newcommand{\ingest}{Ingest-Order}
+\newcommand{\compact}{Static-Compaction}
+\newcommand{\sortA}{Static-Sort}
+\newcommand{\sortB}{Static-Sort-Alt}
+\newcommand{\oracle}{Static-Oracle}
+\newcommand{\pixstyle}{Compact+Cache}
+
+\algrenewcommand\algorithmicrequire{\textbf{Input:}}
+\algrenewcommand\algorithmicensure{\textbf{Output:}}
+
+\begin{document}
+
+\title{\chisel: Adaptive, Budget-Aware Layout Reorganization for Cloud Parquet Data Lakes}
+
+\author{
+\IEEEauthorblockN{Author 1}
+\IEEEauthorblockA{\textit{Department, Affiliation} \\
+City, Country \\
+email@example.com}
+\and
+\IEEEauthorblockN{Author 2}
+\IEEEauthorblockA{\textit{Department, Affiliation} \\
+City, Country \\
+email@example.com}
+\and
+\IEEEauthorblockN{Author 3}
+\IEEEauthorblockA{\textit{Department, Affiliation} \\
+City, Country \\
+email@example.com}
+\and
+\IEEEauthorblockN{Author 4}
+\IEEEauthorblockA{\textit{Department, Affiliation} \\
+City, Country \\
+email@example.com}
+}
+% TODO: Replace the placeholder author names, affiliations and e-mails.
+
+\maketitle
+
+%======================================================================
+\begin{abstract}
+Parquet tables in cloud data lakes are usually left in ingest order or sorted once on a key picked when the table was created. When the columns that queries filter on change, that layout stops helping, yet rewriting the table is expensive and every extra sorted copy or cached column costs storage. We present \chisel, a layout decision layer that sits on top of an unmodified query engine. A decaying profiler tracks which columns are being filtered. An amortized objective decides whether a sorted copy will save more I/O over the coming queries than it costs to write and keep. A single storage budget covers both sorted copies and cached columns. We evaluate \chisel{} on Spark with MinIO object storage, using 123.5 million rows of U.S.\ airline on-time data and a workload whose hot column changes twice. Every byte count comes from the S3A connector's own counters. \chisel{} read 1.04~GB from storage over 375 queries, compared with 59.8~GB for ingest-order files and 40.3~GB for a table sorted once on the first hot column. After each rewrite, a typical query read about 0.2~MB instead of 159~MB and ran 2.6 times faster. A baseline that pairs compaction with a separately budgeted column cache reads as little from storage on this workload, with a 1.8 times slower median. When the queries also aggregate other columns, the hot set no longer fits that cache. \chisel{} then reads 20 times less than the cache baseline and is 2.5 times faster on average. The cost is real: three full-table rewrites took about an hour and wrote 8.0~GB, which these workloads do not win back in wall-clock time, and \chisel{} has the worst tail latency of the methods we tested.
+\end{abstract}
+
+\begin{IEEEkeywords}
+data lakes, Parquet, adaptive data layout, workload drift, object storage, storage budget
+\end{IEEEkeywords}
+
+%======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Most data lakes on S3-compatible object storage keep their tables as Parquet files, and most of those files stay in the order the data arrived. Some teams sort or cluster a table once, with a key chosen at creation time or through a command such as \texttt{OPTIMIZE ZORDER} in Delta Lake or a sort order in Iceberg~\cite{deltalake,iceberg}. The choice matters because the physical layout decides how much a query has to read. If the table is sorted on the column a query filters, the min/max statistics in Parquet let the reader skip almost everything else.
+
+The trouble is that the filtered columns change. Pixels~\cite{pixels22}, building on a study of wide-table workloads~\cite{colorder}, keeps a background optimizer that produces new layout versions as query patterns move. A table that is sorted once is stuck with a bad trade. Tuned for today's hot column, it stops helping when the workload moves on. Left untuned, every query pays the full scan.
+
+The tools available today each cover part of the problem. Static clustering does not follow the workload, and offline layout search needs a trace of it. I/O engines for cloud storage, Pixels among them, make reads cheaper for whatever layout exists, but they do not decide when a new layout is worth writing. We are not aware of a system that weighs the one-time rewrite cost, the storage a new copy occupies and the memory a cache uses against each other under one budget.
+
+\chisel{} is our attempt at that decision layer. It watches which columns queries filter on and writes a sorted copy of the table only when the I/O it expects to save over the next queries outweighs the cost of writing and storing it. Sorted copies and cached columns share one storage budget. \chisel{} uses the query engine's own Parquet reader and object-store client, here Spark and the Hadoop S3A connector, and does not replace the I/O engine. It is therefore complementary to systems like Pixels rather than a competitor to them.
+
+This paper makes four contributions.
+\begin{enumerate}
+\item A lightweight profiler whose decaying scores show which columns are being filtered right now, without an offline workload trace.
+\item A reorganization rule that compares the amortized I/O saving of a sorted copy with its storage and rewrite cost.
+\item A single storage budget over sorted copies and cached columns, with eviction by benefit per byte, where both benefits are measured in bytes.
+\item An evaluation on real Spark and MinIO in which storage traffic is measured at the object-store client. It compares \chisel{} with six other methods, including an oracle that knows the workload in advance, on two workloads and four dataset sizes, and isolates each component in an ablation study.
+\end{enumerate}
+
+Section~\ref{sec:related} reviews related work and Section~\ref{sec:method} describes \chisel. Section~\ref{sec:results} presents the evaluation, Section~\ref{sec:ablation} the ablation study, and Section~\ref{sec:conclusion} concludes.
+
+%======================================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Cloud-Native Layout and I/O Optimization}
+Pixels~\cite{pixels22} is the closest system in the cloud setting. It orders column chunks inside row groups with a simulated-annealing search over a workload trace~\cite{colorder}, and at read time it merges requests, picks synchronous or asynchronous reads, retries stragglers and limits the request rate. It also keeps a lazy cache of column chunks at row-group granularity~\cite{pixelscache}. Starling~\cite{starling} works on the same underlying problem, the first-byte latency and per-request cost of S3-like storage. Both optimize how data is fetched and how columns are arranged inside files. \chisel{} decides which whole-table sorted copy to build, when to build it and how much storage it may use, and it leaves fetching to the query engine.
+
+\subsection{Static Layouts in Lakehouse Table Formats}
+Delta Lake, Iceberg and Hudi all offer compaction and clustering commands~\cite{deltalake,iceberg,hudi}, and in practice the clustering key is chosen once. Delta Lake and Iceberg also store per-file column bounds in their metadata, so a reader can skip whole files. We give every method in our evaluation the same per-file skipping (Section~\ref{sec:routing}), which keeps that mechanism out of the comparison. Ingest-order files, one-shot compaction and a one-shot sort are the static baselines of Section~\ref{sec:results}.
+
+\subsection{Adaptive Layouts and Physical Design Tuning}
+Rainbow~\cite{rainbow} adapts the layout of wide tables to the observed workload and is the closest prior work to \chisel's profiler. Automatic partitioning~\cite{autopart}, database cracking~\cite{cracking} and fine-grained partitioning for data skipping~\cite{skipping} all address the question of which physical design suits a workload. As far as we know, none of them weighs a one-time rewrite against projected savings under a budget it shares with a cache. That combination is what \chisel{} targets, together with online profiling that needs no trace.
+
+%======================================================================
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Problem Setting and Overview}
+A table of $D$ bytes is stored as Parquet files in object storage, and a stream of queries arrives. Query $q_t$ filters one column $c_t$ with a range predicate. \chisel{} may build sorted copies of the table (layouts) and may cache columns in memory. With $S(\cdot)$ the size of an artifact, all layouts $\mathcal{L}$ and cache entries $\mathcal{K}$ together must fit in a budget $B$:
+\begin{equation}
+\sum_{L\in\mathcal{L}} S(L) + \sum_{K\in\mathcal{K}} S(K) \le B .
+\label{eq:budget}
+\end{equation}
+The goal is to read as few bytes as possible over the query stream while respecting~\eqref{eq:budget}, and to pay for a rewrite only when it is likely to pay off.
+
+Fig.~\ref{fig:architecture} shows the pipeline. Each query is routed to the best available source and executed by Spark. Afterwards the profiler updates its scores, and the cache manager and scheduler use them to decide whether to cache a column or write a sorted copy. The budget manager frees space when needed, and the metadata layer records every layout.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{architecture.png}
+\caption{Architecture of \chisel. Queries are routed through the metadata layer; the profiler, cache manager, scheduler and budget manager act between queries.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Decay-Based Workload Profiler}
+The profiler keeps a score $s_c$ for every column $c$. After each query, the filtered column gains one point and all scores then decay by a factor $\lambda$:
+\begin{equation}
+s_c^{(t)} = \lambda\left(s_c^{(t-1)} + \mathbb{1}[c = c_t]\right), \quad \lambda = 0.9 .
+\label{eq:score}
+\end{equation}
+The confidence of a column is its share of the total score,
+\begin{equation}
+p_c^{(t)} = \frac{s_c^{(t)}}{\sum_{c'} s_{c'}^{(t)}} .
+\label{eq:conf}
+\end{equation}
+Because old accesses fade, the confidence follows the workload when it drifts. A column becomes a \emph{cache candidate} when $s_c \ge 1.0$ and $p_c \ge 0.15$, and a \emph{sort candidate} when $s_c \ge 2.0$ and $p_c \ge 0.20$. The profiler can also keep scores for row ranges within a column, but we did not use them in these experiments.
+
+\subsection{Reorganization Objective}
+For a sort candidate $c$, \chisel{} works in bytes. Let $D$ be the total size of the raw files as listed in the object store. The estimated selectivity of the hot predicate is
+\begin{equation}
+\sigma_c = \min\!\bigl(1,\max(0.01,\; p_c\, r_c)\bigr),
+\label{eq:sel}
+\end{equation}
+where $r_c$ is the row-range confidence; without range statistics $r_c = p_c$. The estimated scan per query on the current layout is $\hat I_{\text{cur}} = \sigma_c D$. On a layout sorted by $c$ it is $\hat I_{\text{new}} = \rho\,\hat I_{\text{cur}}$, with a fixed pruning factor $\rho = 0.3$. A new copy adds $\Delta S = D$ of storage and costs $C = 2D$ to write (one full read and one full write).
+
+The rewrite is paid once, while its saving is collected on every later query. Comparing a single query's saving with the whole rewrite cost would almost never justify a rewrite, so \chisel{} amortizes the I/O terms over a window
+\begin{equation}
+W = \max\!\bigl(1, \lfloor W_0\, p_c \rfloor\bigr), \quad W_0 = 20 ,
+\label{eq:window}
+\end{equation}
+which scales a projected number of future queries by the confidence in $c$. The objective compares the cost of staying put with the cost of reorganizing:
+\begin{align}
+J_{\text{before}} &= \alpha\, W \hat I_{\text{cur}} + \beta\, S_{\text{cur}}, \nonumber\\
+J_{\text{after}}  &= \alpha\, W \hat I_{\text{new}} + \beta\,(S_{\text{cur}} + \Delta S) + \gamma\, C .
+\label{eq:objective}
+\end{align}
+$S_{\text{cur}}$ is the storage currently in use, and $\alpha,\beta,\gamma$ weight I/O, storage and rewrite cost; we set all three to 1. \chisel{} reorganizes when $J_{\text{before}} - J_{\text{after}} > 0$. With these weights, $\Delta S = D$ and $C = 2D$, the rule reduces to
+\begin{equation}
+W\,\sigma_c > \frac{3}{1-\rho} \approx 4.3 .
+\label{eq:decision}
+\end{equation}
+$D$ cancels out, so the decision depends only on the profiler state. With $r_c = p_c$ and $W = \lfloor 20\,p_c\rfloor$, Eq.~\eqref{eq:decision} holds roughly when $p_c > 0.6$. A column therefore has to dominate recent queries before it is sorted. We return to what this means in Sections~\ref{sec:ablation} and~\ref{sec:limits}. The implementation adds two sanity gates, a minimum saving of 512~KiB per query and a payback within 500 queries. Neither blocked any reorganization reported in this paper.
+
+\subsection{Unified Budget and Eviction}
+The budget manager treats layouts and cache entries alike, as artifacts under the single budget $B$ of~\eqref{eq:budget}. Each artifact $a$ has a size $S(a)$ and a benefit $\mathrm{ben}(a)$ in bytes, and its value is $v(a) = \mathrm{ben}(a)/S(a)$. For a layout, the benefit is the amortized saving $W(\hat I_{\text{cur}} - \hat I_{\text{new}})$ at creation time. For a cache entry it is $W\hat I_{\text{cur}}$, the storage reads the cached column avoids over the same window. When a request of $x$ bytes does not fit, artifacts are evicted in ascending order of $v(a)$ until it does. Evicting a layout deletes its objects and its metadata record, and evicting a cache entry releases the column in Spark. When a layout replaces the cache entry of its own column, that entry's bytes are subtracted from the request and the entry itself is never chosen for eviction, so the same bytes are not counted twice.
+
+\subsection{Caching, Routing and Rewriting}
+\label{sec:routing}
+When a column becomes a cache candidate and has no layout yet, \chisel{} projects the columns the query needs, caches them in Spark and forces materialization, so the next query does not pay the fill cost hidden inside its latency. The cache is keyed by (file path, column, row-group id). Spark's DataFrame API offers no row-group-level cache control, so we cache whole columns and record the row-group id as $-1$. Bookkeeping and eviction are unaffected; only the granularity is coarser than the design.
+
+The router consults the metadata layer. If a layout is sorted on the filtered column, the query reads that layout. Otherwise it reads the cached columns if they exist, or the raw files. For whichever files it picks, the router also uses per-file min/max statistics to pass Spark only the files whose range overlaps the predicate. The statistics are read once from the Parquet footers, at two ranged GETs per file and without a Spark job. As in lakehouse table formats, this applies to every method we evaluate, not only to \chisel.
+
+To reorganize, \chisel{} reserves space in the budget and releases its cached copy of the column. It then reads the raw table, range-partitions it on the hot column into 32 files and sorts each file. A monotonically increasing tie-breaker in the partitioning key spreads heavy values and NULLs over several tasks instead of one. Every sorted copy in our evaluation, including the static baselines, is written by this same code. After the write, \chisel{} reads the new footers and registers the layout with its measured size and benefit. In our batch workload a periodic scheduler checks every five queries, and the check passes when the hottest column has $s_c \ge 1.0$ and $p_c \ge 0.15$. The scheduler also has an ingest-synchronized mode that we do not evaluate.
+
+\subsection{Overall Algorithm}
+Algorithm~\ref{alg:chisel} summarizes the online procedure. \textsc{TryReorganize} implements the decision of~\eqref{eq:objective} and \textsc{Allocate} implements the eviction rule.
+
+\begin{algorithm}[t]
+\caption{Overall \chisel{} procedure}
+\label{alg:chisel}
+\footnotesize
+\begin{algorithmic}[1]
+\Require Query stream $\{q_t\}$, raw table path, budget $B$, decay $\lambda$, window base $W_0$, weights $\alpha,\beta,\gamma$, pruning factor $\rho$, check interval $m$
+\Ensure Query results; layouts $\mathcal{L}$ and cache $\mathcal{K}$ within $B$
+\State Initialize scores $s_c \gets 0$, $\mathcal{L}\gets\emptyset$, $\mathcal{K}\gets\emptyset$
+\For{each query $q_t$ filtering column $c_t$}
+  \State $\textit{src} \gets$ layout of $\mathcal{L}$ with sort key $c_t$, else raw path
+  \If{$c_t\in\mathcal{K}$ and $\textit{src}$ is raw} read cached columns
+  \Else{} read the files of $\textit{src}$ whose min/max overlaps $q_t$
+  \EndIf
+  \State Run the query; record latency and storage bytes
+  \State Update $s_c$ with Eq.~\eqref{eq:score}; compute $p_c$ with Eq.~\eqref{eq:conf}
+  \If{$c_t\notin\mathcal{K}$, $c_t$ has no layout, $c_t$ is a cache candidate}
+    \State Cache the columns of $q_t$ and materialize them
+    \If{\Call{Allocate}{$S(c_t)$}} register $c_t$ in $\mathcal{K}$ with benefit $W\hat I_{\text{cur}}$
+    \Else{} release the cached columns
+    \EndIf
+  \EndIf
+  \If{$t \bmod m = 0$ and scheduler gate passes}
+    \State \Call{TryReorganize}{$c_t$}
+  \EndIf
+\EndFor
+\Statex
+\Procedure{TryReorganize}{$c$}
+  \If{$c$ has a layout or $c$ is not a sort candidate} \Return \EndIf
+  \State Compute $\sigma_c$, $\hat I_{\text{cur}}$, $\hat I_{\text{new}}$, $W$, $C$, $\Delta S$ (Eqs.~\eqref{eq:sel}--\eqref{eq:window})
+  \If{$J_{\text{before}} - J_{\text{after}} \le 0$ (Eq.~\eqref{eq:objective})} \Return \EndIf
+  \If{not \Call{Allocate}{$D - S(\text{cache of } c)$}} \Return \EndIf
+  \State Release cached column $c$; write the table range-partitioned and sorted by $c$
+  \State Read the new footers; register the layout with benefit $W(\hat I_{\text{cur}}-\hat I_{\text{new}})$
+\EndProcedure
+\Statex
+\Procedure{Allocate}{$x$}
+  \If{used$+x\le B$} \Return true \EndIf
+  \State Sort $\mathcal{L}\cup\mathcal{K}$ by $v(a)$ ascending; evict until used$-$freed$+x\le B$
+  \State \Return whether enough space was freed
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+
+%======================================================================
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Experimental Setup}
+\textbf{Environment.}
+Everything runs under Docker Compose on a single laptop, with 6 CPU cores and 11.4~GB of memory assigned to Docker. Data lives in a MinIO bucket and is read through the Hadoop S3A connector. Queries run on Spark 3.5.0 in local mode with four cores and a 4~GB driver heap. We use an 8~MiB S3A block size and an 8~MiB maximum partition size, 32 shuffle partitions, 200 S3A connections and adaptive query execution switched off. The harness is written in Python 3.10 with PySpark 3.5.0.
+% TODO: Add the host CPU model, total RAM and disk type.
+
+\textbf{Dataset.}
+We use the U.S.\ airline on-time performance dataset: 123,534,969 rows and 29 columns, 2.97~GB as Snappy-compressed Parquet. A Spark job copies the files into MinIO without changing the row order, which produces 125 Parquet objects in ingest order.
+% TODO: Add the dataset citation.
+
+\textbf{Workload.}
+The workload has three phases of 125 queries each. Every query filters one column with a range predicate and counts the matching rows. Phase~1 filters \texttt{ArrDelay} (windows of 10 minutes between $-30$ and 120), phase~2 filters \texttt{DepDelay} over the same range, and phase~3 filters \texttt{Distance} (windows of 200 miles between 0 and 5000). Window starts are drawn uniformly at random from a seeded generator, with a different seed in each repetition. Section~\ref{sec:pixels} adds a variant of this workload in which every query also aggregates three more columns.
+
+\textbf{Methods.}
+\chisel{} runs with $\lambda=0.9$, $W_0=20$, $\rho=0.3$, $\alpha=\beta=\gamma=1$, a check interval of $m=5$ queries and a budget $B$ of 8~GiB, with the thresholds of Section~\ref{sec:method}. Rewrites run synchronously between queries. We compare it with six methods.
+\begin{itemize}
+\item \ingest: the raw files, no reorganization.
+\item \compact: a one-shot rewrite into 16 larger files.
+\item \sortA: a one-shot sorted copy on a fixed column, \texttt{ArrDelay}, written by the same code as \chisel's layouts. The code base calls it \texttt{static\_zorder}, although it sorts on a single column.
+\item \sortB: the same, fixed on \texttt{DepDelay}.
+\item \oracle: one sorted copy per filtered column, all built before the first query, with no storage limit. It needs to know the workload in advance, so it is not deployable, but it shows how few bytes a perfect layout choice would read.
+\item \pixstyle: one-shot compaction plus a lazily filled column cache with its own fixed 1~GiB budget and LRU eviction. This is the caching approach of Pixels~\cite{pixels22,pixelscache} and similar systems, without a budget shared with layouts. It isolates the caching mechanism and is not a reimplementation of Pixels.
+\end{itemize}
+
+\textbf{Metrics.}
+Spark's \texttt{inputBytes} metric also counts scans of data already cached in memory, so it overstates storage traffic for any method that caches. We therefore read the S3A connector's own counters before and after every query. \emph{Storage read} is the number of bytes streamed from MinIO, and \emph{GET requests} counts the HTTP GETs sent to it. Spark's input bytes and task counts are reported alongside. We also report latency (mean, P50, P95, P99), build and rewrite time, bytes written, final layout storage and adaptation lag. Adaptation lag is the number of queries into a phase before storage reads per query fall below half of the phase's first query. Latency covers only the query itself; setup, cache fills and rewrites happen between queries and are reported separately. Each method first runs two unmeasured warm-up queries on the raw files. All methods of one repetition run one after another in a single Spark session, and we report the mean and standard deviation over two repetitions.
+% TODO: after a third repetition, report 95% confidence intervals instead of the standard deviation.
+
+\subsection{Overall Comparison}
+Table~\ref{tab:main} and Fig.~\ref{fig:overall} summarize the main run. Storage reads separate the methods into three groups. \ingest{} and \compact{} read about 160~MB per query, which is the whole column the filter needs. Compaction makes the files larger but does not reorder rows, so it saves nothing for a range filter. A table sorted once on \texttt{ArrDelay} or \texttt{DepDelay} saves only during the phase of its own column and reads 40~GB in total. \chisel{}, \pixstyle{} and \oracle{} read between 0.08 and 1.04~GB. \chisel{} read 57 times less than \ingest{} and 39 times less than \sortA.
+
+\begin{table*}[t]
+\caption{Overall comparison on the airline dataset (375 queries in three phases). Latency in ms, mean $\pm$ standard deviation over two repetitions; storage values differ by less than 1\% between repetitions. Storage read is measured at the S3A connector. Spark input also counts scans of in-memory cached columns.}
+\label{tab:main}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+Method & Mean lat. & P50 & P95 & P99 & Storage read (GB) & Storage/query (MB) & Spark input (GB) & GETs/query & Tasks/query \\
+\midrule
+\ingest   & 1989 $\pm$ 65  & 1907 & 2517 & 3344 & 59.8 & 159.5 & 62.8 & 1285 & 372 \\
+\compact  & 1657 $\pm$ 44  & 1550 & 2114 & 3119 & 61.1 & 162.9 & 62.2 & 913  & 362 \\
+\sortA{} (\texttt{ArrDelay})  & 1546 $\pm$ 177 & 1775 & 2428 & 4269 & 40.3 & 107.4 & 42.2 & 895 & 258 \\
+\sortB{} (\texttt{DepDelay})  & 1455 $\pm$ 24  & 1864 & 2547 & 3350 & 40.6 & 108.3 & 42.8 & 897 & 259 \\
+\pixstyle & 1005 $\pm$ 103 & 801  & \textbf{1459} & 4384 & 0.99 & 2.64 & 340.2 & \textbf{14} & 362 \\
+\chisel   & 1029 $\pm$ 208 & \textbf{449} & 3089 & 9576 & 1.04 & 2.78 & 20.0 & 82 & 52 \\
+\midrule
+\oracle{} (not deployable) & 483 $\pm$ 13 & 168 & 1698 & 4364 & 0.08 & 0.21 & 0.2 & 67 & 29 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_main.png}
+\caption{Overall comparison: (a) mean latency with the standard deviation over two repetitions, (b) bytes read from storage per query on a log scale. \chisel{} is highlighted; \oracle{} knows the workload in advance.}
+\label{fig:overall}
+\end{figure*}
+
+In latency, \chisel{} and \pixstyle{} come out level on the mean, at 1029 and 1005~ms, about half of \ingest's 1989~ms. Their profiles differ, though. \chisel{} has the lowest median of every deployable method, 449~ms, against 801~ms for \pixstyle{} and 1907~ms for \ingest. Its tail is the worst: 3089~ms at P95 and 9576~ms at P99. Most of the slow queries come from two sources, both visible in Fig.~\ref{fig:timeline}. The first is the raw-file scans at the start of each phase, before a cache or layout exists for the new column. The first of these after a long stretch on sorted data took 17 to 37~s. \sortA, which reads the raw files for the first time at the same query, shows the same spike (11.7 and 17.8~s), so we attribute it to the raw objects having gone cold in MinIO's cache rather than to \chisel{} itself. The second source is the first queries served from a freshly materialized column.
+
+\chisel{} also issues far fewer requests. Per-file skipping means a query on a sorted copy touches 2.6 of its 32 files on average, so Spark schedules 52 tasks per query instead of 372 and sends 82 GET requests instead of 1285. Spark's input metric shows why measuring at the storage client matters: it reports 340~GB for \pixstyle{}, almost all of it scans of the in-memory cache, while the bytes actually fetched from MinIO were 0.99~GB.
+
+\subsection{Steady State}
+To separate the benefit of a finished layout from the transition phases, Table~\ref{tab:steady} restricts the comparison to the 350 queries that \chisel{} served from a layout sorted on the filtered column, and evaluates every method on those same query indices. On these queries \chisel{} read 0.21~MB per query, against 159.4~MB for \ingest{}, which is the column chunk of one or two row groups instead of the whole column. Its mean latency was 753~ms against 1969~ms for \ingest, 2.6 times faster. \pixstyle{} served the same queries from memory in 837~ms. A sorted layout combined with file skipping is thus slightly faster than scanning a cached column of about 1~GB on every query. The oracle shows what remains: with every layout already in place from the start, the same queries took 458~ms.
+
+\begin{table}[t]
+\caption{Steady state: the 350 queries \chisel{} served from a layout sorted on the filtered column, and every method on the same query indices (mean of two repetitions).}
+\label{tab:steady}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Method & Storage/query (MB) & Mean lat. (ms) & vs.\ \ingest \\
+\midrule
+\ingest   & 159.4 & 1969 & 1.00$\times$ \\
+\compact  & 162.8 & 1626 & 1.21$\times$ \\
+\sortA    & 105.9 & 1469 & 1.34$\times$ \\
+\sortB    & 109.0 & 1443 & 1.36$\times$ \\
+\pixstyle & 0 (memory) & 837 & 2.35$\times$ \\
+\chisel   & 0.21  & 753  & 2.61$\times$ \\
+\oracle   & 0.21  & 458  & 4.30$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Behavior Under Workload Shift}
+Table~\ref{tab:phase} breaks storage reads and latency down by phase. Each static sort helps only in the phase of its own column: \sortA{} reads 0.2~MB per query in phase~1 and then falls back to the full 154 to 168~MB once the workload moves on. \chisel{} starts without any layout and reads 2.7 to 2.9~MB per query in every phase. That average is dominated by the two raw scans at the start of each phase; the remaining queries hit the cache or a layout.
+
+\begin{table}[t]
+\caption{Storage read per query (MB) and mean latency (ms) in each phase (1: \texttt{ArrDelay}, 2: \texttt{DepDelay}, 3: \texttt{Distance}). Mean of two repetitions.}
+\label{tab:phase}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Storage/query (MB)} & \multicolumn{3}{c}{Mean latency (ms)} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Method & P1 & P2 & P3 & P1 & P2 & P3 \\
+\midrule
+\ingest   & 156.5 & 153.8 & 168.3 & 2190 & 1914 & 1864 \\
+\compact  & 161.1 & 159.0 & 168.4 & 1838 & 1535 & 1598 \\
+\sortA    & 0.2   & 153.8 & 168.3 & 608  & 2173 & 1858 \\
+\sortB    & 156.5 & 0.2   & 168.3 & 2090 & 228  & 2049 \\
+\pixstyle & 2.6   & 2.5   & 2.8   & 1185 & 927  & 901 \\
+\chisel   & 2.7   & 2.7   & 2.9   & 987  & 1091 & 1008 \\
+\oracle   & 0.2   & 0.2   & 0.2   & 807  & 355  & 286 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig_timeline.png}
+\caption{One repetition, query by query: (a) bytes read from storage (log scale; cache hits read nothing and are drawn at the bottom), (b) latency as a 9-query rolling median. Dashed lines mark phase changes, dotted lines \chisel's rewrites.}
+\label{fig:timeline}
+\end{figure}
+
+Fig.~\ref{fig:timeline} shows how \chisel{} adapts. In both repetitions it took the same decisions (Table~\ref{tab:reorg}). The first two queries of each phase read the raw files. The new column then becomes a cache candidate, and from the third query on it is served from memory, so storage reads drop to zero after two queries in every phase. The sorted copy follows at the next scheduler check that satisfies Eq.~\eqref{eq:decision}: at query 5 in phase 1, and 10 queries into phases 2 and 3. Confidence in a new column has to build up against the decayed score of the old one, which is why the later phases take longer. At the check at query 130, for instance, \texttt{DepDelay} had passed the candidate thresholds but not yet the objective. From then on the queries of the phase read the sorted copy.
+
+\begin{table}[t]
+\caption{\chisel{} reorganizations. The decisions were identical in both repetitions; rewrite times are given for each repetition.}
+\label{tab:reorg}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Column & Query & $p_c$ & $W$ & Rewrite (s) & Size (GB) \\
+\midrule
+\texttt{ArrDelay} & 5   & 1.00 & 20 & 1106 / 945  & 2.69 \\
+\texttt{DepDelay} & 135 & 0.65 & 13 & 1163 / 1544 & 2.75 \\
+\texttt{Distance} & 260 & 0.65 & 13 & 1298 / 1912 & 2.57 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cost of Adaptation}
+Table~\ref{tab:cost} lists what each method paid for its layouts. \chisel{} rewrote the table three times, which took 3984~s on average (3567 and 4401~s in the two repetitions), read 17.8~GB and wrote 8.0~GB. A single static sort with the same code took 957 to 1012~s. Rewrite times varied a lot between runs, from 694 to 2467~s for a single rewrite across all our \chisel{} runs, because the laptop running the experiments was not otherwise idle. We read them as rough costs, not as precise measurements.
+
+\begin{table}[t]
+\caption{Build cost and storage. Build is the one-time setup (static methods) or the sum of rewrites (\chisel). Read is the storage traffic of the build itself. I/O per GB is storage reads saved relative to \ingest{} (net of cache fills) per GB of peak extra storage. Net is query time saved relative to \ingest{} minus build time.}
+\label{tab:cost}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Method & Build (s) & Written (GB) & Read (GB) & Final (GB) & I/O per GB & Net (s) \\
+\midrule
+\ingest   & 0    & 0    & 0     & 0    & --    & 0 \\
+\compact  & 599  & 2.98 & 2.96  & 2.98 & $-0.4$ & $-474$ \\
+\sortA    & 957  & 2.69 & 5.93  & 2.69 & 7.3   & $-791$ \\
+\sortB    & 1012 & 2.75 & 5.93  & 2.75 & 7.0   & $-811$ \\
+\pixstyle & 777  & 2.98 & 2.96  & 2.98 & 14.9  & $-408$ \\
+\chisel   & 3984 & 8.01 & 17.78 & 8.01 & 7.3   & $-3624$ \\
+\oracle   & 3478 & 8.01 & 17.78 & 8.01 & 7.5   & $-2913$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Counted in bytes, the rewrites pay for themselves. \chisel{} read 58.3~GB less from storage than \ingest{} over the 375 queries (net of its cache fills), while its rewrites moved 25.8~GB. In wall-clock time they do not. The queries finished 360~s sooner in total than on ingest-order files, against roughly an hour of rewriting. No method recovers its setup time within 375 queries; \pixstyle{} comes closest because it builds only one compacted copy. At a saving of about 1~s per query, \chisel's rewrites would need several thousand queries on the new layouts to break even in wall-clock time, so a longer workload or asynchronous rewriting would be needed before that cost disappears.
+
+With 8~GiB (8.59~GB) of budget, the three sorted copies (8.01~GB) all fit, and nothing was evicted. The final layout storage was 93\% of the budget. Eviction therefore played no part in this run, which is also why \chisel-NoBudget behaves like the full system in Section~\ref{sec:ablation}. Section~\ref{sec:sensitivity} repeats the run with budgets small enough to force eviction.
+
+\subsection{\chisel{} and the Cache-Based Baseline}
+\label{sec:pixels}
+On this workload \pixstyle{} is a strong competitor. Each phase has a single hot column, and one column (about 0.92~GB in memory) fits in its 1~GiB cache. Six of its 375 queries reached storage, and the rest were served from memory. It read slightly less than \chisel{} from storage (0.99 versus 1.04~GB), wrote a single 2.98~GB copy instead of three, and obtained about twice the I/O saving per GB of extra storage (14.9 versus 7.3). \chisel{} answers 93\% of its queries from sorted copies in object storage and needs memory only briefly, for the cache that bridges each rewrite. That gives it a lower median latency (449 versus 801~ms) and a slightly faster steady state (753 versus 837~ms), at the price of rewrites and a worse tail.
+
+That workload suits a column cache, because every query needs only the filtered column and the hot set always fits. Real dashboard queries usually aggregate other columns as well. To see what happens then, we ran a second workload with the same three phases and the same predicates, in which every query also computes a sum, an average and a maximum over three other columns (for \texttt{ArrDelay}, for instance, \texttt{Distance}, \texttt{TaxiOut} and \texttt{AirTime}). Every method now reads four columns, and so does any cache that wants to answer the query. Table~\ref{tab:agg} gives the results of one run with the seed of repetition~1.
+
+\begin{table}[t]
+\caption{Aggregation workload: the same predicates, plus SUM, AVG and MAX over three more columns per query (375 queries, one run). Latency in ms.}
+\label{tab:agg}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Method & Mean lat. & P50 & P95 & Storage (GB) & MB/query & Cache hits \\
+\midrule
+\ingest   & 3638 & 3368 & 5027 & 208.4 & 555.9 & 0 \\
+\compact  & 3873 & 3614 & 6062 & 213.2 & 568.5 & 0 \\
+\sortA    & 3016 & 3664 & 5411 & 141.7 & 377.9 & 0 \\
+\sortB    & 2903 & 3473 & 5321 & 139.4 & 371.8 & 0 \\
+\pixstyle & 3726 & 3357 & 5115 & 213.2 & 568.5 & 0 \\
+\chisel   & \textbf{1479} & \textbf{456} & 6635 & \textbf{10.8} & \textbf{28.8} & 19 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The four columns take 3.2 to 3.4~GB in memory, so they no longer fit in the 1~GiB cache of \pixstyle. It materialized them three times, once per phase, had to drop them each time, and never served a query from memory. It ended up reading exactly what \compact{} reads, 213~GB. \chisel{} put the same four columns into its shared budget, served 19 queries from them while its sorted copies were being written, and served the remaining 350 from the sorted copies, which prune all four columns at once. It read 10.8~GB, about 20 times less than \pixstyle{} and \ingest{} and 13 times less than a static sort. Its mean latency was 1479~ms against 3726~ms for \pixstyle, and its median 456~ms against 3357~ms, more than seven times lower.
+
+The tail is again \chisel's weak spot, and more so here: 6635~ms at P95. The six raw scans at the start of the phases took 14.9~s on average, and the queries served from the four-column cache 5.8~s, probably because a cache of more than 3~GB leaves little of the 4~GB Spark heap for anything else. Queries on \chisel's sorted copies also took about 1.0~s, against roughly 0.5~s on the copies of \sortA{} and \sortB, although both read about 20 to 30~MB per query; we have not found out why. This run is also the one in which the shared budget had to arbitrate. At query 252, the 3.4~GB cache for \texttt{Distance} did not fit next to the two sorted copies already stored (5.4~GB) within the 8.6~GB budget, and the budget manager evicted the \texttt{DepDelay} copy, whose phase had just ended and which had the lowest benefit per byte. Even so, the workload shows the case the shared budget was designed for. Once the hot set outgrows the space a separate cache was given, a cache alone stops helping, while one budget can still give room to the copies that do.
+
+\subsection{Scalability with Dataset Size}
+To see how the results change with the size of the table, we repeated the main workload on the first 10, 30 and 60 of the 124 source files (0.24, 0.72 and 1.44~GB), with the seed of repetition~1, for \ingest, \sortA, \pixstyle{} and \chisel. The full-size point is repetition~1 of the main run. Table~\ref{tab:scale} and Fig.~\ref{fig:scale} show the results. This varies the data size on one machine; it is not the cluster-size scaling some prior work reports.
+
+\begin{table}[t]
+\caption{Dataset-size sweep (375 queries per run, one run per size). Total storage read in GB and mean latency in ms. Rewr.\ is \chisel's total rewrite time in seconds.}
+\label{tab:scale}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}rrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{4}{c}{Storage read (GB)} & \multicolumn{4}{c}{Mean latency (ms)} & \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Size & Ingest & Sort & Pix. & \chisel & Ingest & Sort & Pix. & \chisel & Rewr. \\
+\midrule
+0.24 & 4.84  & 3.26  & 0.08 & 0.09 & 315  & 202  & 182  & 91  & 82 \\
+0.72 & 14.51 & 9.77  & 0.24 & 0.26 & 618  & 459  & 278  & 170 & 404 \\
+1.44 & 29.02 & 19.54 & 0.48 & 0.51 & 1051 & 745  & 565  & 405 & 1257 \\
+2.97 & 59.79 & 40.26 & 0.99 & 1.04 & 2036 & 1671 & 1078 & 882 & 3567 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_scalability.png}
+\caption{Dataset-size sweep: (a) total bytes read from storage over 375 queries (log scale; the \chisel{} and \pixstyle{} lines nearly coincide), (b) mean query latency.}
+\label{fig:scale}
+\end{figure*}
+
+\chisel{} made the same decisions at every size, rewriting at queries 5, 135 and 260. This is what Eq.~\eqref{eq:decision} predicts, since $D$ cancels out of it. Its storage reads grow in proportion to the data and stay 54 to 57 times below those of \ingest{} at every size, and about level with \pixstyle. It had the lowest mean latency at every size: 3.5 times lower than \ingest{} at 0.24~GB and 2.3 times lower at 2.97~GB.
+
+The price grows faster than the data, though. The rewrite time rose from 82~s at 0.24~GB to 3567~s at 2.97~GB, that is, from about 340 to about 1200~s per GB. The most likely reason is that at the larger sizes the sort no longer fits in the 4~GB Spark heap and spills to disk. With more data, a rewrite takes longer to pay off in wall-clock time, even though the saving per query grows as well.
+
+\subsection{Limitations of the Evaluation}
+\label{sec:limits}
+All results come from one machine and one dataset. The main comparison has two repetitions so far; the aggregation workload, the size sweep and the ablations have one run each. Latency in particular varies between runs: the laptop was not dedicated to the experiments, and full \chisel{} averaged 1029~ms in the main runs but 573~ms in the separate ablation run. Caching works on whole columns rather than row groups, and rewrites are synchronous and always cover the full table. The pruning factor $\rho = 0.3$ is an assumption, not a measurement. Both workloads filter one column at a time, and each phase has a single hot column. The selectivity estimate of Eq.~\eqref{eq:sel} is based on how often a column is queried rather than on the predicate itself, so a column that only half of the recent queries filter on is never sorted, however selective those queries are. \pixstyle{} isolates the caching mechanism and includes nothing of the Pixels I/O engine, so it is no stand-in for the Pixels system. Its cache was given 1~GiB while \chisel's budget was 8~GiB, so on the aggregation workload part of its disadvantage is a smaller memory allowance.
+
+%======================================================================
+\section{Ablation Study}
+\label{sec:ablation}
+
+\subsection{Variants}
+Each variant changes exactly one thing in \chisel.
+\begin{itemize}
+\item \textbf{NoCache}: never caches a column; only sorted layouts remain.
+\item \textbf{NoSort}: never writes a sorted layout; only the cache remains.
+\item \textbf{ProfilerOnly}: profiles but takes no physical action.
+\item \textbf{NoBudget}: a 1~TB budget, so nothing is ever evicted.
+\item \textbf{NoAdaptation}: stops profiling, caching and reorganizing after the first rewrite.
+\item \textbf{NoDecay}: $\lambda = 1$, so confidence is the all-time share of accesses.
+\item \textbf{NoAmortization}: $W = 1$, so the rewrite cost is compared with a single query's saving.
+\item \textbf{NoFileSkipping}: the router passes all files of the chosen source to Spark.
+\end{itemize}
+Each variant and a reference run of full \chisel{} ran in its own process with the workload of repetition~1. Compare the variants with this reference, not with Table~\ref{tab:main}, whose runs shared a Spark session with six other methods.
+
+\subsection{Results}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation} show the results.
+
+\begin{table}[t]
+\caption{Ablation on the airline dataset (375 queries, one run per variant). $\Delta$ is relative to full \chisel. Lag is the number of queries into each phase before storage reads per query halve; ``--'' means never.}
+\label{tab:ablation}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lrrrrrc@{}}
+\toprule
+Variant & \multicolumn{2}{c}{Storage/q (MB)} & \multicolumn{2}{c}{Mean lat. (ms)} & Reorgs & Lag (P1/P2/P3) \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & value & $\Delta$ & value & $\Delta$ & & \\
+\midrule
+\chisel{} (full)   & 2.8   & --       & 573  & --      & 3 & 2 / 2 / 2 \\
+NoCache            & 10.9  & +294\%   & 682  & +19\%   & 3 & 5 / 10 / 10 \\
+NoSort             & 2.6   & $-7$\%   & 978  & +71\%   & 0 & 2 / 2 / 2 \\
+ProfilerOnly       & 159.4 & 57$\times$ & 1939 & +239\% & 0 & -- / -- / -- \\
+NoBudget           & 2.8   & 0\%      & 645  & +13\%   & 3 & 2 / 2 / 2 \\
+NoAdaptation       & 108.2 & 39$\times$ & 1612 & +181\% & 1 & 2 / -- / -- \\
+NoDecay            & 29.7  & 11$\times$ & 1196 & +109\% & 1 & 1 / 23 / 45 \\
+NoAmortization     & 2.6   & $-7$\%   & 1009 & +76\%   & 0 & 2 / 2 / 2 \\
+NoFileSkipping     & 4.6   & +66\%    & 1636 & +186\%  & 3 & 2 / 2 / 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_ablation.png}
+\caption{Ablation of \chisel{} components: (a) bytes read from storage per query (log scale), (b) mean latency.}
+\label{fig:ablation}
+\end{figure*}
+
+\subsection{Discussion}
+The cache and the sorted copies turn out to do different jobs. Without the cache (NoCache), the queries between a phase change and the next rewrite have nothing to read but the raw files. Adaptation then takes 5 and 10 queries instead of 2, and storage reads per query almost quadruple. Without sorted copies (NoSort), the cache keeps storage reads low, at 2.6~MB per query, but every query scans a whole cached column in memory and the mean latency rises from 573 to 978~ms. Queries are fast because of the sorted copy; the cache keeps the first queries after a shift off storage until that copy is ready.
+
+Following the shifts matters more than having one good layout. NoAdaptation freezes \chisel{} after its first rewrite, which leaves a good layout for phase~1 and nothing for the rest. From then on it behaves like \sortA{} (Table~\ref{tab:phase}): it reads 108~MB per query and takes 2.8 times as long as the full system. ProfilerOnly amounts to \ingest{} with some bookkeeping, and its numbers (159~MB, 1939~ms) match.
+
+Decay is needed for the profiler to notice a shift at all. With $\lambda=1$, the 125 accesses to \texttt{ArrDelay} in phase~1 keep counting forever. \texttt{DepDelay} reaches the cache thresholds only after 23 queries of phase~2, and \texttt{Distance} after 45 in phase~3, and neither ever satisfies Eq.~\eqref{eq:decision}, which needs $p_c$ above about 0.6. NoDecay therefore writes one layout instead of three and reads about eleven times as much from storage as the full system.
+
+Without amortization (NoAmortization, $W=1$), Eq.~\eqref{eq:decision} would require $\sigma_c > 4.3$, and no selectivity can reach that. This variant never reorganizes, so it ends up as a cache-only system with exactly the numbers of NoSort.
+
+File skipping affects latency much more than bytes. When it is switched off, row-group statistics still prune most of each file, and storage reads grow by only 66\%. Spark, however, now schedules tasks for all 32 files of a layout instead of about 2.6, and the mean latency almost triples (1636 versus 573~ms).
+
+Finally, the budget never bound in this run. All three layouts fit within 8~GiB, so NoBudget made the same decisions as the full system, and its 13\% higher latency is within the run-to-run variation we saw. Smaller budgets are the subject of the next subsection.
+
+\subsection{Sensitivity to the Window and the Budget}
+\label{sec:sensitivity}
+We varied the two parameters that most directly shape \chisel's decisions, the window base $W_0$ of Eq.~\eqref{eq:window} and the budget $B$, one at a time. Every run uses the workload of repetition~1 and runs in its own process, like the ablations, so the reference is the full-\chisel{} run of Table~\ref{tab:ablation} ($W_0 = 20$, $B = 8$~GiB). Table~\ref{tab:sens} lists the results.
+
+\begin{table}[t]
+\caption{Sensitivity to the window base $W_0$ and the budget $B$ (375 queries, one run per setting; the reference row is the full-\chisel{} run of the ablation study). Rewrites gives the query at which each column was sorted. Cache is the number of queries served from memory.}
+\label{tab:sens}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lcrrrrr@{}}
+\toprule
+Setting & Rewrites at & Cache & MB/q & Lat. (ms) & Rewr.\ (s) & Peak lay.\ (GB) \\
+\midrule
+$W_0 = 5$          & 5             & 249 & 2.65 & 805 & 640  & 2.69 \\
+$W_0 = 10$         & 5, 140, 265   & 29  & 2.77 & 716 & 3068 & 8.01 \\
+$W_0 = 20$ (ref.)  & 5, 135, 260   & 19  & 2.78 & 573 & 2413 & 8.01 \\
+$W_0 = 40$         & 5, 135, 260   & 19  & 2.78 & 803 & 3356 & 8.01 \\
+$W_0 = 80$         & 5, 130, 255   & 9   & 2.79 & 610 & 3287 & 8.01 \\
+\midrule
+$B = 3.5$~GiB      & 5, 135, 260   & 19  & 2.78 & 692 & 4134 & 2.75 \\
+$B = 4.5$~GiB      & 5, 135, 260   & 19  & 2.78 & 790 & 4873 & 2.75 \\
+$B = 8$~GiB (ref.) & 5, 135, 260   & 19  & 2.78 & 573 & 2413 & 8.01 \\
+$B = 1$~TB         & 5, 135, 260   & 19  & 2.78 & 645 & 3103 & 8.01 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The window matters only when it is too short. With $W_0 = 5$, the first column is sorted because $p_c = 1$ gives $W\sigma_c = 5 > 4.3$. After a shift, though, the new column reaches a confidence of about 0.65, so $W = 3$, $\sigma_c \approx 0.42$, and Eq.~\eqref{eq:decision} is never satisfied. \chisel{} then serves phases 2 and 3 from the cache (249 queries) and writes a single layout. From $W_0 = 10$ upward, all three columns are sorted, and a larger window only moves the rewrites a few queries earlier: from query 140 to 130 in phase~2 as $W_0$ grows from 10 to 80. The storage reads per query hardly change (2.77 to 2.79~MB), because the cache serves the queries that wait for a rewrite. On this workload, then, $W_0$ mostly decides whether a rewrite happens at all, and much less when.
+
+With 3.5 or 4.5~GiB, only one sorted copy fits next to the cache. Each new layout therefore evicts the one before it, and the peak layout storage stays at 2.75~GB instead of 8.01~GB. \chisel{} still sorts all three columns at the same queries, and the storage reads per query do not change, because no phase returns to a column whose layout was evicted. The budget thus cut the extra storage by about two thirds at no measured cost on this workload. A workload that comes back to an earlier column would pay for that with a second rewrite, and we have not measured such a workload. The latencies of all settings lie between 573 and 805~ms without a trend in either parameter. We read that spread as run-to-run variation rather than as an effect of the settings.
+
+%======================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+\chisel{} is a layout decision layer for Parquet data lakes. A decaying profiler, an amortized rewrite rule and one storage budget for sorted copies and cached columns decide when a table should be re-sorted, and on which column. We measured it on Spark and MinIO with storage traffic counted at the S3A connector. Over a workload whose filtered column changed twice, \chisel{} read 1.04~GB from storage where ingest-order files needed 59.8~GB and a single static sort 40.3~GB. Once a sorted copy existed, queries read about 0.2~MB and ran 2.6 times faster than on ingest-order files. The same ratios held from 0.24 to 2.97~GB of data. On that workload a simple column cache did about as well in bytes. Once the queries also aggregated other columns, though, the cache could no longer hold the hot set: \chisel{} then read 20 times less than the cache-based baseline and answered the median query seven times faster. The ablations show that each part has a job. The sorted copies make queries fast, the cache covers the first queries after a shift, decay lets the profiler notice the shift at all, and without amortization no rewrite would ever happen.
+
+The weaknesses are just as clear. Three synchronous full-table rewrites cost about an hour, far more than the six minutes of query time they saved, and their cost per GB grew with the table. \chisel's tail latency is the worst of all the methods we tested. The selectivity estimate keeps it from sorting a column that shares the workload evenly with another. Tighter budgets did force eviction and cut the peak storage of the layouts by two thirds at no measured cost, but only because our workload never returns to an evicted column.
+
+Next we will run a third repetition and a workload that revisits earlier columns. We also want to rewrite in the background while the cache serves queries, estimate selectivity from the measured scan bytes instead of the profiler share, cache at row-group granularity and trigger on ingestion. Placing \chisel's decision layer above an I/O engine such as that of Pixels is another direction.
+
+%======================================================================
+\begin{thebibliography}{99}
+
+\bibitem{pixels22}
+H.~Bian and A.~Ailamaki, ``Pixels: An efficient column store for cloud data lakes,'' in \emph{Proc. IEEE 38th Int. Conf. Data Engineering (ICDE)}, 2022, doi: 10.1109/ICDE53745.2022.00276.
+
+\bibitem{colorder}
+H.~Bian, Y.~Yan, W.~Tao, L.~J. Chen, Y.~Chen, X.~Du, and T.~Moscibroda, ``Wide table layout optimization based on column ordering and duplication,'' in \emph{Proc. ACM SIGMOD}, 2017.
+
+\bibitem{pixelscache}
+G.~Jin, H.~Bian, Y.~Chen, and X.~Du, ``Columnar storage optimization and caching for data lakes,'' in \emph{Proc. EDBT}, 2022.
+
+\bibitem{rainbow}
+H.~Bian, Y.~Tao, G.~Jin, Y.~Chen, X.~Qin, and X.~Du, ``Rainbow: Adaptive layout optimization for wide tables,'' in \emph{Proc. IEEE ICDE}, 2018.
+
+\bibitem{starling}
+M.~Perron, R.~Castro Fernandez, D.~DeWitt, and S.~Madden, ``Starling: A scalable query engine on cloud functions,'' in \emph{Proc. ACM SIGMOD}, 2020.
+
+\bibitem{autopart}
+S.~Papadomanolakis and A.~Ailamaki, ``AutoPart: Automating schema design for large scientific databases using data partitioning,'' in \emph{Proc. SSDBM}, 2004.
+
+\bibitem{cracking}
+S.~Idreos, M.~L. Kersten, and S.~Manegold, ``Database cracking,'' in \emph{Proc. CIDR}, 2007.
+
+\bibitem{skipping}
+L.~Sun, M.~J. Franklin, S.~Krishnan, and R.~S. Xin, ``Fine-grained partitioning for aggressive data skipping,'' in \emph{Proc. ACM SIGMOD}, 2014.
+
+\bibitem{deltalake}
+M.~Armbrust \emph{et al.}, ``Delta Lake: High-performance ACID table storage over cloud object stores,'' \emph{Proc. VLDB Endow.}, vol.~13, no.~12, 2020.
+
+\bibitem{iceberg}
+Apache Iceberg, ``Table spec and sort orders.'' [Online]. Available: \url{https://iceberg.apache.org/} % TODO: access date
+
+\bibitem{hudi}
+Apache Hudi, ``Clustering and compaction.'' [Online]. Available: \url{https://hudi.apache.org/} % TODO: access date
+
+\end{thebibliography}
+
+\end{document}
