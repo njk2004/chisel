@@ -2,10 +2,7 @@
 
 **Adaptive, Budget-Aware Layout Reorganization for Cloud Parquet Data Lakes**
 
-CHISEL is a research prototype that adapts Parquet layouts to changing query
-workloads. It combines a decaying access profiler, an amortized rewrite
-objective, query routing, and joint budget management for sorted layouts and
-cached columns. The evaluation uses Apache Spark and MinIO through S3A.
+CHISEL is an experimental system that dynamically adjusts Parquet data layouts based on evolving query workloads. It integrates a time-decaying access profiler, a cost model for amortizing data rewrites, query routing mechanisms, and a unified budget management strategy for sorted layouts and cached columns. Its performance is evaluated using Apache Spark and MinIO via the S3A interface.
 
 ## Repository guide
 
