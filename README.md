@@ -108,3 +108,4 @@ layout; the optional `delta_zorder` baseline runs Delta Lake Z-ordering.
 Assess query-time improvements together with setup and rewrite overhead,
 configuration, and validation warnings. Saved outputs are historical experiment
 evidence and have not been independently validated during repository cleanup.
+
