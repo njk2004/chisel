@@ -14,8 +14,10 @@ docker compose up -d minio
 
 ## 2. Prepare and load the dataset
 
-Follow the [dataset guide](../data/README.md) to convert the linked Kaggle CSV.
-The experiment dataset contains 124 Parquet files in `data/airline/`.
+Download the [prepared Parquet dataset](https://www.kaggle.com/datasets/nayan1412511410/airline-parquet)
+and extract its 124 `.parquet` files into `data/airline/`. See the
+[dataset guide](../data/README.md) for verification and optional conversion from
+the original CSV source.
 
 Load ten files for a smoke test:
 

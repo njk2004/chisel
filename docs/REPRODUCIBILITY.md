@@ -20,7 +20,11 @@ converted locally into 124 Parquet files for these experiments. Kaggle lists
 CC0: Public Domain. See the [dataset guide](../data/README.md) for source
 attribution, conversion details, and file-count verification. The original
 source version and file checksums have not been supplied; record them for new
-runs. The Parquet dataset is excluded from Git.
+runs. Download the prepared 124-file input from
+[Airline Parquet on Kaggle](https://www.kaggle.com/datasets/nayan1412511410/airline-parquet)
+and extract the files into `data/airline/`. CSV conversion is optional when using
+this prepared dataset. Record its exact Kaggle version with each run. The
+Parquet files are hosted separately and excluded from Git.
 
 ## Experiment entry points
 

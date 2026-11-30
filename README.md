@@ -30,8 +30,11 @@ converted locally into **124 Parquet files**. Kaggle currently lists the source
 as **CC0: Public Domain**. Credit the source when using or sharing the converted
 data. The raw source and Parquet files are excluded from Git.
 
-See [`data/README.md`](data/README.md) for conversion and loading instructions.
-No separate hosted download of the converted Parquet files is linked yet.
+Download the prepared **124-file Parquet dataset** from
+[Airline Parquet on Kaggle](https://www.kaggle.com/datasets/nayan1412511410/airline-parquet).
+Extract the `.parquet` files into `data/airline/`; no CSV conversion is needed
+when using this prepared download. See [`data/README.md`](data/README.md) for
+loading instructions and the optional source-conversion workflow.
 
 ## Quick start
 

@@ -6,6 +6,8 @@
 - Kaggle owner / dataset identifier: `bulter22/airline-data`
 - License listed by Kaggle: **CC0: Public Domain**, checked on 30 November 2026
 - Preparation used for the experiments: conversion of the source CSV into **124 Parquet files**
+- Prepared download: [Airline Parquet on Kaggle](https://www.kaggle.com/datasets/nayan1412511410/airline-parquet)
+- Prepared dataset identifier: `nayan1412511410/airline-parquet`
 - Local directory: `data/airline/`
 - Full-dataset MinIO prefix: `raw/airline_n124`
 
@@ -13,7 +15,21 @@ The 124-file count describes the experiment input reported by the project owner.
 The source dataset version used for those runs has not been recorded here.
 Neither the source CSV nor the converted files are bundled in this repository.
 
-## Conversion
+## Download the prepared Parquet files
+
+Open [Airline Parquet](https://www.kaggle.com/datasets/nayan1412511410/airline-parquet)
+on Kaggle, download the dataset, and extract its `.parquet` files directly into
+`data/airline/`. If the archive contains an extra directory level, place the
+files in `data/airline/` itself so the loader can find them. Verify that there
+are 124 files using the file-count command below, then proceed to loading into
+MinIO. This route does not require rerunning the CSV conversion.
+
+Record the downloaded Kaggle version and file checksums alongside new experiment
+outputs. The prepared dataset link was supplied by the project owner; the
+hosted files have not been downloaded and compared with historical run inputs
+during this documentation update.
+
+## Optional conversion from the original source
 
 Download the source files from the linked Kaggle dataset and extract them locally.
 The conversion script defaults to the source file `archive/airline.csv.shuffle`.
@@ -54,15 +70,13 @@ The loader chooses `raw/airline_nN` for N loaded files by default. Verify the
 input directory contains the intended 124 files before running experiments
 against `raw/airline_n124`.
 
-## Sharing the converted dataset
+## Attribution and reproducibility
 
-Keep the source link and converter in GitHub. To make the exact experiment
-input easier to reproduce, the 124 converted files can additionally be shared
-as a separately versioned Kaggle dataset with source attribution and the
-applicable source license. No converted-dataset upload has been made or linked
-as part of this cleanup.
+Credit both the [original airline source](https://www.kaggle.com/datasets/bulter22/airline-data)
+and the [prepared Parquet dataset](https://www.kaggle.com/datasets/nayan1412511410/airline-parquet).
+The license listed above describes the original source; consult each dataset's
+page for its metadata and applicable terms.
 
-A derived dataset description should include the original Kaggle link, exact
-source version if known, conversion command, pandas/PyArrow versions, schema,
-row count, 124-file count, compression settings, and per-file SHA-256 checksums.
-Link the resulting Kaggle dataset and its version here once published.
+For reproducible runs, retain the exact dataset version, conversion command if
+used, pandas/PyArrow versions, schema, row count, 124-file count, compression
+settings, and per-file SHA-256 checksums.
