@@ -42,7 +42,11 @@ Thumbs.db
 /metadata.json.lock
 *.log
 
-# LaTeX intermediates; keep manuscript sources, PDFs, figures and ZIPs.
+# Manuscript artifacts are managed outside this code repository.
+/paper/
+/papers/
+
+# LaTeX intermediates.
 *.aux
 *.bbl
 *.blg

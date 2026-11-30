@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # run_all_experiments.sh
 # =====================================================================
-# Reproduces every CHISEL paper experiment. Run it inside the eval
+# Runs the CHISEL evaluation experiments. Run it inside the eval
 # container so it sees MinIO and the Spark UI:
 #
 #   docker compose run --rm eval-runner bash run_all_experiments.sh
 #
 # Positional args (all optional):
 #   1 dataset            (default airline)
-#   2 queries per phase  (default 125 -> 375 queries, the paper's main run)
-#   3 output dir         (default eval/results/paper)
+#   2 queries per phase  (default 125 -> 375 queries total)
+#   3 output dir         (default eval/results/experiments)
 #   4 raw prefix         (default raw/airline_n124)
 #
 # Environment knobs:
 #   REPEATS=3        core comparison repeats (seeds 1..REPEATS)
 #   ABL_REPEATS=1    ablation repeats (each = 9 CHISEL runs; ~5-7 h per repeat)
-#   STAGES="core ablation workloads sweep report"   subset to run (runs in this order)
+#   STAGES="core ablation workloads sweep"   subset to run (runs in this order)
 #   WORKLOADS="agg mixed"   extra workloads for the workloads stage
 #   SWEEPS="key=value ..."  sweep points (default: W0, decay, check interval, budget)
 #   MEASURED_W0="50 100"    W0 values for the measured cost model ("" = skip)
@@ -27,11 +27,11 @@ set -euo pipefail
 
 DATASET="${1:-airline}"
 QPP="${2:-125}"
-OUT="${3:-eval/results/paper}"
+OUT="${3:-eval/results/experiments}"
 RAW_PREFIX="${4:-raw/airline_n124}"
 REPEATS="${REPEATS:-3}"
 ABL_REPEATS="${ABL_REPEATS:-1}"
-STAGES="${STAGES:-core ablation workloads sweep report}"
+STAGES="${STAGES:-core ablation workloads sweep}"
 
 COMMON=(--dataset "$DATASET" --raw-prefix "$RAW_PREFIX" --queries-per-phase "$QPP"
         --warmup-queries 2 --reuse-static-layouts)
@@ -114,24 +114,7 @@ if has_stage sweep; then
   done
 fi
 
-# ---- 5. Tables and figures ----
-if has_stage report; then
-  shopt -s nullglob
-  core_files=("$OUT"/rep*/eval_results_real.json)
-  abl_files=("$OUT"/rep*/ablation_*.json)
-  sweep_files=("$OUT"/sweeps/sweep_*.json "$OUT"/sweeps/measured_*.json)
-  python eval/paper_report.py --results "${core_files[@]}" --ablation "${abl_files[@]}" \
-    --sweep "${sweep_files[@]}" --out "$OUT/report"
-  for wl in ${WORKLOADS:-agg mixed}; do
-    [[ -f "$OUT/workload_$wl/eval_results_real.json" ]] && \
-      python eval/paper_report.py --results "$OUT/workload_$wl/eval_results_real.json" \
-        --out "$OUT/workload_$wl/report"
-  done
-  [[ -f "$OUT/rep1/eval_results_real.json" ]] && \
-    python eval/plot_results.py --results-json "$OUT/rep1/eval_results_real.json" --output-dir "$OUT/rep1"
-fi
-
 echo "======================================================"
-echo " Done. Paper tables: $OUT/report"
+echo " Done. Experiment results: $OUT"
 echo "======================================================"
 python eval/cleanup.py --report-only

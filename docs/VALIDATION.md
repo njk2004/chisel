@@ -34,3 +34,15 @@ Six Spark-backed integration tests skipped because PySpark is absent. Docker
 was not running, so full Spark/MinIO experiments and manuscript builds were not
 rerun. Saved results, PDFs, figures, and submission ZIPs retain their original
 contents; organizing the repository does not validate their scientific claims.
+
+## Code-repository cleanup
+
+The subsequent cleanup removed the manuscript directory, paper-generation and
+manuscript-editing scripts, obsolete publication-development notes, and saved
+LaTeX table exports. The experiment driver no longer calls the removed report
+module. The confidence-interval test was removed with the reporting code it
+tested; workload and Parquet-statistics tests remain.
+
+The follow-up test run produced **20 passed, 1 failed, 6 skipped**. The failure
+is the same Windows metadata-concurrency issue described above. Core CHISEL
+algorithms and the measurement harness were unchanged by this cleanup.

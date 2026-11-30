@@ -1,12 +1,9 @@
 """Tests for the evaluation helpers that do not need Spark or MinIO."""
-import io
-import math
 
 import pytest
 
 from eval.workload import build_airline_workload
 from common.file_stats import overlapping
-from eval.paper_report import agg, t95
 
 
 def test_jittered_workload_is_reproducible_and_seed_dependent():
@@ -69,11 +66,3 @@ def test_footer_parsing_matches_pyarrow_statistics(tmp_path):
     assert ranges["v"] == (-3.0, 42.0)
     assert "allnull" not in ranges or ranges["allnull"] is None
     assert ranges["s"] is None      # non-numeric: unknown, never skipped
-
-
-def test_confidence_interval_math():
-    m, ci, n = agg([10.0, 12.0, 14.0])
-    assert (m, n) == (12.0, 3)
-    assert ci == pytest.approx(t95(3) * 2.0 / math.sqrt(3))
-    assert agg([5.0]) == (5.0, None, 1)
-    assert agg([None, None]) == (None, None, 0)

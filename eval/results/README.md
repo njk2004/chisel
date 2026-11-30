@@ -1,32 +1,33 @@
 # Saved experiment results
 
-These files are original experiment outputs supplied with the research workspace.
-They are intentionally versioned alongside the implementation and paper.
+These are historical measurement outputs supplied with the research workspace.
+They are versioned alongside the implementation. Manuscript sources and their
+generation scripts are excluded from the current repository.
 
 | Directory | Contents |
 | --- | --- |
-| `paper/rep1/`, `paper/rep2/` | Saved core repeats and additional experiment files where present |
+| `paper/rep1/`, `paper/rep2/` | Saved core repeats and additional experiments |
 | `paper/workload_agg/` | Aggregation workload comparison and related variants |
-| `paper/sweeps/` | Saved storage-budget and projected-query-window sensitivity runs |
-| `paper/scalability/` | Paper-oriented scalability outputs |
-| `paper/report/` | CSV/LaTeX tables and ablation plots |
-| `paper/report_partial/` | Intermediate reporting snapshot retained under its original label |
+| `paper/sweeps/` | Storage-budget and projected-query-window sensitivity runs |
+| `paper/scalability/` | Scalability measurement outputs |
+| `paper/report/`, `paper/report_partial/` | Previously generated summary CSV and plot snapshots; LaTeX table exports removed |
 | `airline/` | Earlier airline evaluation and plots |
 | `scalability/` | Earlier scalability sweep and per-size outputs |
-| `smoke/` | Smoke evaluation, including run metadata and validation warnings |
+| `smoke/` | Smoke evaluation, run metadata, and validation warnings |
 
-`eval/results.zip` is a separate earlier export and is retained for reference.
+The name `paper/` here is a historical results label, not a manuscript folder.
+It is retained to preserve paths referenced by historical run metadata.
+`eval/results.zip` is a separate earlier measurement export.
 
 JSON contains detailed per-query and nested metrics; CSV provides flat summaries.
-Files ending in `_run_metadata.json` record configuration where emitted by the
-harness. Files ending in `_validation_warnings.json` preserve consistency checks.
-Earlier files may predate these outputs or use different metric definitions.
+`*_run_metadata.json` records configuration where emitted by the harness.
+`*_validation_warnings.json` preserves consistency checks. Earlier outputs may
+predate these files or use different metric definitions.
 
-Do not combine differently configured runs merely because their file names
-match. The presence of results is not independent validation of the manuscript's
-claims. Keep original outputs intact, and write new runs to a fresh directory
-such as `eval/results/reproduction/`. Review that directory before adding it to
-Git, as results are deliberately not globally ignored.
+Do not combine differently configured runs just because their filenames match.
+Write new runs to a fresh directory such as `eval/results/reproduction/` and
+review files before adding them to Git. Results are intentionally tracked.
 
-See [`../../docs/REPRODUCIBILITY.md`](../../docs/REPRODUCIBILITY.md) for commands
-to rerun experiments and regenerate reports.
+See the [reproducibility guide](../../docs/REPRODUCIBILITY.md) for experiment
+commands and the [dataset guide](../../data/README.md) for the Kaggle source
+converted into 124 Parquet files.
